@@ -1,9 +1,10 @@
-"""Firestore-backed implementation of Google ADK's BaseArtifactService.
+"""Standalone Firestore artifact adapter modeled on Google ADK's ArtifactService concept.
 
-Production pattern:
-- Persists lightweight session-scoped ADK Part artifacts in Firestore subcollections,
-  while heavy media binaries (videos, transcripts, thumbnails, MP4 clips) are offloaded
-  to Cloud Storage (GCS) and referenced via gs:// URIs.
+Mapping note:
+- Illustrates persisting small inline Part blobs in Firestore subcollections (note:
+  save_artifact returns a placeholder version number and is not a production versioned
+  ADK adapter). Heavy media binaries in ChannelFlow are stored in Cloud Storage (GCS).
+- For native google-adk GcsArtifactService wiring, see phase2_adk_agent_engine/agent_engine_app.py.
 """
 
 from typing import Optional

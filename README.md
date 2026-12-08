@@ -1,89 +1,78 @@
-# ChannelFlow — Multi-Agent ADK Architecture Patterns
+# ChannelFlow — From Custom Python Multi-Agent Pipeline to Google ADK & Vertex AI Agent Engine
 
-> **From Prototype to Production with Google ADK & Google Cloud**
->
 > **Live Interactive Architecture Demo:** [channelflow.charsoft.ai/#/system-flow](https://channelflow.charsoft.ai/#/system-flow)
 
-ChannelFlow is a production multi-agent application running on Google Cloud Run that transforms a single YouTube video into a multi-channel marketing campaign (word-timestamped transcripts, Shorts clips, social copy, thumbnails, quote graphics, and Remotion-rendered animated visuals).
+This public companion repository documents a real two-phase architectural journey on Google Cloud:
 
-The full commercial application lives in a private repository. **This public companion repo curates the core ADK-patterned orchestration, cloud persistence, model routing, and agent modules** to illustrate how an event-driven multi-agent prototype is hardened for Cloud Run production.
+1. **Phase 1 (`patterns/` — ChannelFlow Custom Multi-Agent Pipeline):** A production multi-stage Python video-to-campaign workflow built on Cloud Run, `google-genai`, Cloud Firestore, and Cloud Storage using **custom async event-driven orchestration**—and an explicit architectural mapping showing how those patterns relate to Google ADK concepts (and where custom orchestration hits friction).
+2. **Phase 2 (`phase2_adk_agent_engine/` — Real Google ADK + Vertex AI Agent Engine Extraction):** Extracting the thumbnail workflow out of ChannelFlow into a dedicated, genuine **`google-adk`** (`Agent`, `App`) microservice deployed via **`AdkApp` on Vertex AI Agent Engine**, complete with `GcsArtifactService`, **OpenTelemetry Cloud Trace + Cloud Logging** (`gen_ai.usage.*` token & span telemetry), and structured feedback logging.
+
+> **Implementation Status & Boundaries (Transparency Note):**
+> - **Phase 1 (`channelFlow`) is NOT an ADK `Runner` runtime.** Its 7 stages are custom Python classes calling `google-genai` and GCP clients directly. `EventBus` dispatches subscribers sequentially; `asyncio.gather` concurrency runs *inside* visual/Remotion rendering batches; `PublisherAgent` currently simulates publish readiness; and the local `FirestoreSessionService` / `FirestoreArtifactService` classes are standalone reference adapters rather than active runtime callers inside the 7-stage loop.
+> - **Phase 2 (`charsoft-agents` excerpt in `phase2_adk_agent_engine/`) IS a real `google-adk` + Vertex AI Agent Engine implementation** using `google.adk.agents.Agent`, `google.adk.apps.app.App`, `google.adk.artifacts.GcsArtifactService`, `vertexai.agent_engines.templates.adk.AdkApp`, and OpenTelemetry `CloudTraceSpanExporter`.
 
 ---
 
-## Architecture at a Glance
-
-Click through the interactive diagram (including live pipeline simulation and Firestore/GCS data-flow inspection) at **[channelflow.charsoft.ai/#/system-flow](https://channelflow.charsoft.ai/#/system-flow)**.
+## Architecture Evolution
 
 ```mermaid
 flowchart LR
-    U[YouTube URL / Upload] --> A1[01 IngestionAgent]
-    A1 -->|NewVideoDetected| A2[02 TranscriptionAgent]
-    A2 -->|TranscriptReady| A3[03 AnalysisAgent]
-    A3 -->|ContentAnalysisComplete| A4[04 CopywriterAgent]
-    A4 -->|CopyReady| A5[05 VisualsAgent]
-    A5 -->|VisualsReady| A6A[06A RemotionAgent]
-    A5 -->|VisualsReady| A6B[06B PublisherAgent]
-
-    subgraph GCP["Shared GCP Data & AI Layer"]
-        FS[(Cloud Firestore\nState · Sessions · CAS Locks)]
-        GCS[(Cloud Storage\nVideo · Transcripts · Media)]
-        AI[Google AI & Cloud Run\nGemini · Imagen · STT · Remotion]
+    subgraph P1["Phase 1: ChannelFlow (Custom Python + google-genai on Cloud Run)"]
+        U[YouTube URL / Upload] --> A1[01 Ingestion]
+        A1 -->|NewVideoDetected| A2[02 Transcription]
+        A2 -->|TranscriptReady| A3[03 Analysis]
+        A3 -->|ContentAnalysisComplete| A4[04 Copywriter]
+        A4 -->|CopyReady| A5[05 Visuals]
+        A5 -->|VisualsReady| A6A[06A Publisher\nSimulated Readiness]
+        A5 -->|VisualsReady| A6B[06B Remotion\nCloud Run Renderer]
     end
 
-    A1 -.-> FS & GCS
-    A2 -.-> FS & GCS & AI
-    A3 -.-> FS & GCS & AI
-    A4 -.-> FS & GCS & AI
-    A5 -.-> FS & GCS & AI
-    A6A -.-> FS & GCS & AI
-    A6B -.-> FS & GCS
+    subgraph P2["Phase 2: Extracted ADK Microservice (Vertex AI Agent Engine)"]
+        AE[AdkApp / AgentEngineApp] --> ADK[google.adk Agent\nyoutube_thumbnail_agent]
+        ADK --> T1[suggest_thumbnail_strategy]
+        ADK --> T2[build_thumbnail_prompt]
+        ADK --> T3[generate_youtube_thumbnail]
+        AE --> OTEL[OpenTelemetry\nCloud Trace + Cloud Logging]
+        AE --> ART[GcsArtifactService]
+    end
+
+    A5 -.->|"Extracted & modernized\ninto real google-adk"| AE
 ```
 
-### The 7 Specialized Agents
+---
 
-| Stage | Agent | Responsibility | Emitted Event |
+## Phase 1: ChannelFlow Custom Patterns Mapped to Google ADK
+
+| ChannelFlow Pattern | Closest ADK Concept | Important Boundary / Lesson Learned | Reference Code |
 | :--- | :--- | :--- | :--- |
-| **01** | `IngestionAgent` | Fetches YouTube metadata (oEmbed / Data API) or manual upload fallback; initializes Firestore record & stages raw video in GCS | `NewVideoDetected` |
-| **02** | `TranscriptionAgent` | Extracts audio via FFmpeg + Google Cloud Speech-to-Text for word-level timestamps; offloads JSON transcript to GCS | `TranscriptReady` |
-| **03** | `AnalysisAgent` | Uses Gemini to extract key themes, quotes, bullet summaries & Shorts candidates; deterministically grounds timestamps to Speech-to-Text segments | `ContentAnalysisComplete` |
-| **04** | `CopywriterAgent` | Generates multi-channel copy (YouTube, LinkedIn, Facebook, Instagram, newsletter) using Gemini JSON mode | `CopyReady` |
-| **05** | `VisualsAgent` | Pairs a Gemini Creative Director with Imagen (text-free art) and Gemini Image (quote cards) with history-aware context | `VisualsReady` |
-| **06A** | `RemotionAgent` *(parallel)* | Subscribes to `VisualsReady` and delegates motion-graphics rendering (quote MP4s, B-roll, kinetic type, Shorts overlays) to a dedicated Cloud Run microservice | `AnimatedVisualsReady` |
-| **06B** | `PublisherAgent` *(parallel)* | Subscribes to `VisualsReady` in parallel to validate campaign readiness and finalize publication state | Campaign Published |
+| 7 specialized stage classes (`Ingestion` → `Remotion`) | `LlmAgent` / `BaseAgent` | Custom Python classes using `google-genai` directly, not ADK `BaseAgent` subclasses. | [analysis_agent.py](patterns/agents/analysis_agent.py)<br>[remotion_agent.py](patterns/agents/remotion_agent.py) |
+| Typed dataclass domain events on async `EventBus` | `SequentialAgent` / ADK Event stream | Subscriber handlers are awaited sequentially in registration order; not ADK `Runner` execution. | [event_bus.py](patterns/orchestration/event_bus.py)<br>[events.py](patterns/orchestration/events.py) |
+| Concurrent quote/image rendering batches | `ParallelAgent` | Uses `asyncio.gather(..., return_exceptions=True)` inside rendering stages rather than ADK `ParallelAgent` or parallel event dispatch. | [remotion_agent.py](patterns/agents/remotion_agent.py) |
+| Transactional Firestore pipeline guard | Durable runner lease / state lock | `@firestore.async_transactional` compare-and-set (`claim_pipeline`) + `last_update_time` optimistic concurrency prevents duplicate Cloud Run runs. | [pipeline_guard.py](patterns/orchestration/pipeline_guard.py) |
+| Local Firestore session & artifact adapters | `SessionService` & `ArtifactService` | Standalone adapters implementing ADK-shaped interfaces; active Phase 1 stages write directly to Firestore & GCS (`gs://` URIs). | [firestore_session_service.py](patterns/adk_persistence/firestore_session_service.py)<br>[firestore_artifact_service.py](patterns/adk_persistence/firestore_artifact_service.py) |
+| Startup role-based `ModelResolver` | Model registry / provider config | Supports Vertex AI ADC vs. Developer API discovery & fallbacks; Phase 1 `AnalysisAgent`/`CopywriterAgent` still instantiate API-key clients directly. | [model_resolver.py](patterns/model_routing/model_resolver.py) |
+| Deterministic Shorts timestamp alignment | Tool / post-processing grounding | Grounds LLM-suggested quote snippets onto exact Cloud Speech-to-Text word segments rather than trusting raw LLM timestamps. | [analysis_agent.py](patterns/agents/analysis_agent.py) |
 
 ---
 
-## Prototype → Production Patterns in This Repo
+## Phase 2: Real Google ADK + Vertex AI Agent Engine (`phase2_adk_agent_engine/`)
 
-Each file in `patterns/` highlights a concrete shift required to move a local multi-agent prototype into Cloud Run production:
+Moving from custom orchestration in Phase 1 to **Google ADK on Vertex AI Agent Engine** eliminated manual runner plumbing and added built-in observability and artifact lifecycle management:
 
-| Production Challenge | Prototype Approach | Production Pattern in ChannelFlow | Reference Code |
-| :--- | :--- | :--- | :--- |
-| **Stateless Containers** | In-memory dicts & local temp files | ADK `BaseSessionService` & `BaseArtifactService` backed by Firestore; heavy binaries offloaded to GCS with `gs://` URI handoffs | [firestore_session_service.py](patterns/adk_persistence/firestore_session_service.py)<br>[firestore_artifact_service.py](patterns/adk_persistence/firestore_artifact_service.py) |
-| **Multi-Instance Concurrency** | Unprotected sequential scripts | Async `EventBus` with `ContextVar` root tracking + Firestore `@async_transactional` compare-and-set (`claim_pipeline`) lock across Cloud Run replicas | [event_bus.py](patterns/orchestration/event_bus.py)<br>[pipeline_guard.py](patterns/orchestration/pipeline_guard.py) |
-| **Event Choreography & Fan-Out** | Direct agent-to-agent calls | Typed dataclass domain events enabling parallel fan-out after `VisualsReady` (`RemotionAgent` + `PublisherAgent`) | [events.py](patterns/orchestration/events.py)<br>[remotion_agent.py](patterns/agents/remotion_agent.py) |
-| **Model Drift & Portability** | Hardcoded model strings | Startup `ModelResolver` switching cleanly between Vertex AI (ADC) and Developer API with role scoring and fallback chains | [model_resolver.py](patterns/model_routing/model_resolver.py) |
-| **LLM Output Grounding & Idempotency** | Blindly trusting LLM timestamps & re-running everything on error | Per-stage completion checks (independent stage replay) + deterministic transcript alignment (`_align_shorts_candidates`) | [analysis_agent.py](patterns/agents/analysis_agent.py) |
-
-### Data Store Separation Strategy
-
-- **Cloud Firestore** — Hot operational state: video lifecycle status (streamed live to the UI via SSE), ADK session & artifact records, structured insights, marketing copy, asset URI pointers, and transactional `pipeline_running` concurrency locks.
-- **Google Cloud Storage (GCS)** — Heavy media & artifacts: raw source MP4s, word-timestamped transcript JSONs, Imagen thumbnails, quote cards, and rendered Remotion/FFmpeg clips. Events and Firestore documents only carry `gs://` pointers so containers stay lean.
+- **[agent.py](phase2_adk_agent_engine/agent.py)** — Defines a real `google.adk.agents.Agent` (`youtube_thumbnail_agent`) wrapped in `google.adk.apps.app.App` with 3 typed tool functions (`suggest_thumbnail_strategy`, `build_thumbnail_prompt`, `generate_youtube_thumbnail`).
+- **[agent_engine_app.py](phase2_adk_agent_engine/agent_engine_app.py)** — Wraps the ADK `App` in `vertexai.agent_engines.templates.adk.AdkApp`, configuring `GcsArtifactService` (with `InMemoryArtifactService` local fallback), attaching an OpenTelemetry `BatchSpanProcessor`, and registering a custom `register_feedback` operation.
+- **[tracing.py](phase2_adk_agent_engine/tracing.py)** — Custom `CloudTraceLoggingSpanExporter(CloudTraceSpanExporter)` that captures GenAI semantic attributes (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.agent.name`, `gcp.vertex.agent.event_id`), sanitizes nested dict attributes safely, and writes trace-correlated structured summaries to Google Cloud Logging.
+- **[pyproject.toml](phase2_adk_agent_engine/pyproject.toml)** — Explicit `google-adk`, `google-cloud-aiplatform[evaluation,agent-engines]`, `opentelemetry-exporter-gcp-trace`, and `google-cloud-logging` dependencies.
 
 ---
 
-## What's Next: Agent Observability & Enterprise Guardrails
+## What's Next: Unified Observability & Enterprise Guardrails
 
-ChannelFlow intentionally started as a rapid prototype-to-production build focused on core multi-agent orchestration, durable GCP persistence, and Cloud Run deployment. **Two major production-maturity layers are explicitly NOT yet implemented here and are next on the roadmap:**
+While Phase 2 (`charsoft-agents`) already implements OpenTelemetry Cloud Trace + structured feedback logging on Vertex AI Agent Engine, **ChannelFlow's 7-stage pipeline does not yet have unified agent observability or enterprise guardrails (such as Vertex AI Model Armor or ADK `before_model_callback` / `after_model_callback` policy gates).**
 
-1. **Modern Agent Observability & Structured Logging**
-   - Replacing `print()` diagnostics with structured JSON logging correlated by `invocation_id` / `video_id`, OpenTelemetry GenAI semantic conventions (spans per agent stage, LLM call, token count, latency, and GCS/Firestore I/O), and Cloud Trace / Cloud Monitoring dashboards.
-   - Adding automated trajectory & output evaluation suites (ADK Evals) to catch prompt/model regressions before deploy.
-2. **Enterprise Guardrails & Policy Enforcement**
-   - Adding pre- and post-model safety/policy gates (e.g., **Vertex AI Model Armor** / ADK `before_model_callback` & `after_model_callback` hooks) for prompt-injection defense, PII redaction, and brand-compliance validation.
-   - Per-tenant cost/token budgets, circuit breakers, and dead-letter queues for failed stage events.
-
-See **[docs/ROADMAP_OBSERVABILITY_GUARDRAILS.md](docs/ROADMAP_OBSERVABILITY_GUARDRAILS.md)** for the concrete implementation blueprint showing how both layers slot cleanly into ChannelFlow's existing ADK callbacks and EventBus without rewriting agents.
+See **[docs/ROADMAP_OBSERVABILITY_GUARDRAILS.md](docs/ROADMAP_OBSERVABILITY_GUARDRAILS.md)** for the concrete blueprint covering:
+1. Unifying OpenTelemetry GenAI spans & structured correlation logging across Phase 1 Cloud Run services and Phase 2 Agent Engine.
+2. Adding enterprise guardrails (Model Armor prompt-injection/PII screening, ADK model callbacks, per-tenant token/render budgets, and CI evaluation gates).
 
 ---
 

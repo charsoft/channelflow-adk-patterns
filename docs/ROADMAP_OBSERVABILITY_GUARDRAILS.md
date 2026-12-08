@@ -1,42 +1,41 @@
-# Next Phase Blueprint: Agent Observability & Enterprise Guardrails
+# Next Phase Blueprint: Unified Observability & Enterprise Guardrails
 
-ChannelFlow's current production build proves out **event-driven multi-agent choreography**, **durable Firestore/GCS persistence**, **parallel Cloud Run fan-out**, and **dynamic model resolution**.
+ChannelFlow's **Phase 2** extraction (`phase2_adk_agent_engine/`) already implements genuine **`google-adk` + Vertex AI Agent Engine** with **OpenTelemetry Cloud Trace + trace-correlated Cloud Logging** (`CloudTraceLoggingSpanExporter`) and structured user/evaluator feedback logging (`register_feedback`).
 
-It does **not** yet include the latest production **agent observability/logging stack** or **enterprise guardrails**. Below is the concrete design for slotting both into the existing ADK-patterned architecture without coupling business logic to infrastructure.
+**Phase 1** (ChannelFlow's 7-stage custom Python pipeline on Cloud Run) does **not** yet have unified agent observability/structured logging or enterprise guardrails. Below is the blueprint for bringing both phases onto a single enterprise-ready standard.
 
 ---
 
-## 1. Agent Observability, Structured Logging & Evals
+## 1. Unified Agent Observability, Structured Logging & Evals
 
 ### Current State
-- Real-time user-facing progress is streamed via SSE backed by Firestore status fields.
-- Backend diagnostics rely primarily on stdout logs (`print()`) captured by Cloud Run Logging.
+- **Phase 2 (`charsoft-agents` / Agent Engine):** OpenTelemetry `BatchSpanProcessor` + `CloudTraceLoggingSpanExporter` emitting `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.agent.name`, and `gcp.vertex.agent.event_id` to Cloud Trace and Cloud Logging, plus ADK evaluation notebooks and load tests.
+- **Phase 1 (`channelFlow` / Cloud Run):** Real-time user progress via SSE + Firestore status fields; backend diagnostics still rely on stdout `print()` logs.
 
-### Target Production Upgrade
-1. **OpenTelemetry + GenAI Semantic Conventions**
-   - Wrap `EventBus._publish()` and each agent handler in an OpenTelemetry span carrying `video_id`, `agent.name`, `event.type`, and ADK `invocation_id`.
-   - Record GenAI span attributes (`gen_ai.system`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, stage wall-clock latency) exported directly to **Google Cloud Trace** & **Cloud Monitoring**.
+### Next Upgrade
+1. **Extend OpenTelemetry GenAI Spans Across Phase 1 Stages**
+   - Wrap `EventBus._publish()` and each Cloud Run stage handler in OpenTelemetry spans carrying `video_id`, `stage.name`, `event.type`, and model token usage, reusing `CloudTraceLoggingSpanExporter` so FastAPI, Remotion Cloud Run, and Agent Engine traces connect in one Cloud Trace waterfall.
 2. **Structured Correlation Logging**
-   - Replace ad-hoc `print()` calls with structured JSON logging (`google-cloud-logging` / Python `logging`) attaching `trace`, `span_id`, `video_id`, and `stage` so every log line across FastAPI and the Remotion Cloud Run microservice correlates in a single Cloud Trace waterfall.
-3. **ADK Trajectory & Quality Evaluation**
-   - Add golden-transcript regression fixtures evaluating `AnalysisAgent` (schema validity + timestamp alignment score distribution) and `CopywriterAgent` (channel constraints, tone adherence) in CI prior to Cloud Run rollout.
+   - Replace ad-hoc `print()` calls in Phase 1 with structured JSON logging (`google-cloud-logging`) correlated by `trace`, `span_id`, and `video_id`.
+3. **CI Evaluation & Regression Gates**
+   - Promote ADK evaluation datasets (schema validity, Shorts timestamp alignment scores, thumbnail strategy checks) into automated GitHub Actions pre-deploy checks.
 
 ---
 
 ## 2. Enterprise Guardrails & Governance
 
 ### Current State
-- Owner-scoped Firestore authorization (`owned_video` checks) and transactional pipeline locking (`claim_pipeline`).
-- Output schema enforcement via Gemini JSON mode and deterministic post-processing (`_align_shorts_candidates`).
+- Owner-scoped Firestore authorization (`owned_video`), transactional pipeline locks (`claim_pipeline`), optimistic concurrency (`checked_update`), and deterministic transcript-timestamp grounding (`_align_shorts_candidates`).
+- **Not yet implemented:** automated prompt-injection screening, PII redaction, Model Armor policy gates, or per-tenant cost caps.
 
-### Target Production Upgrade
+### Next Upgrade
 1. **Input / Output Policy Gates (ADK Callbacks + Model Armor)**
-   - Intercept prompts and responses centrally via ADK `before_model_callback` / `after_model_callback` (or a shared `GuardedGenAIClient` wrapper) calling **Google Cloud Model Armor** for:
-     - Prompt-injection & jailbreak screening on untrusted YouTube transcripts/titles.
-     - PII / sensitive-data detection before publishing social copy or thumbnails.
-     - Brand-safety & content-policy verification on generated visual prompts before invoking Imagen.
+   - Enforce centralized pre- and post-model checks via ADK `before_model_callback` / `after_model_callback` calling **Google Cloud Model Armor** for:
+     - Prompt-injection & jailbreak screening on untrusted YouTube transcripts and titles.
+     - PII / Sensitive Data Protection (SDP) redaction prior to social copy generation.
+     - Content-safety & brand-policy checks on image prompts before invoking Imagen.
 2. **Cost, Quota & Reliability Controls**
-   - Per-user / per-video token and image-generation budgets tracked in Firestore before dispatching expensive downstream fan-out stages (`VisualsAgent` → `RemotionAgent`).
-   - Bounded retry policies with jitter and a dead-letter state/queue (Cloud Tasks or Pub/Sub) so transient API failures recover automatically instead of stopping mid-pipeline.
-3. **Audit Trail for Human-in-the-Loop Publishing**
-   - Persist immutable prompt versions, resolved model IDs, and guardrail verdicts alongside each generated asset so `PublisherAgent` enforces an explicit policy + human-approval gate before external social posting.
+   - Per-user / per-video token and image-render budgets checked before dispatching downstream visual and Remotion rendering stages.
+   - Bounded retries with jitter and Cloud Tasks / Pub/Sub dead-letter handling so transient failures recover cleanly.
+3. **Human-in-the-Loop Audit Trail**
+   - Persist prompt versions, resolved model IDs, and guardrail verdicts alongside each generated asset before replacing `PublisherAgent`'s current simulated publish step with live external channel distribution.

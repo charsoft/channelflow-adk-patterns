@@ -1,12 +1,13 @@
-"""Stage 06A — RemotionAgent (Parallel Fan-Out & Cloud Run Microservice Delegation).
+"""Stage 06 — RemotionAgent (Multi-Subscriber Handoff & Cloud Run Microservice Delegation).
 
-Production patterns demonstrated:
-1. Parallel fan-out choreography: subscribes to VisualsReady alongside PublisherAgent
-   so heavy motion-video rendering never blocks core campaign availability.
+Phase 1 patterns demonstrated:
+1. Multi-subscriber event handoff: subscribes to VisualsReady alongside PublisherAgent
+   (dispatched sequentially by EventBus) so heavy video rendering stays decoupled from
+   core visual generation.
 2. Microservice tool offloading: delegates CPU-intensive React/Remotion video rendering
    to a separately scaled Cloud Run service with an upfront health check.
-3. Partial-failure resilience: uses asyncio.gather(..., return_exceptions=True) so one
-   failed quote render does not discard the remaining rendered assets.
+3. Concurrent rendering & partial-failure resilience: uses asyncio.gather(..., return_exceptions=True)
+   for concurrent quote-card renders so one failed render does not discard the rest.
 """
 
 import asyncio

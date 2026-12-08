@@ -1,9 +1,11 @@
-"""Firestore-backed implementation of Google ADK's BaseSessionService.
+"""Standalone Firestore session adapter modeled on Google ADK's SessionService concept.
 
-Production pattern:
-- Replaces in-memory prototype session stores with async Cloud Firestore persistence,
-  scoped cleanly under users/{user_id}/{app_name}/{session_id}.
-- Enables stateless Cloud Run containers to scale horizontally without losing agent context.
+Mapping note:
+- Demonstrates how session state can be persisted in async Cloud Firestore under
+  users/{user_id}/{app_name}/{session_id} for stateless Cloud Run containers.
+- In Phase 1 (ChannelFlow), active pipeline stages write operational state directly
+  to Firestore; for native ADK artifact/session wiring on Vertex AI Agent Engine,
+  see phase2_adk_agent_engine/agent_engine_app.py.
 """
 
 import uuid

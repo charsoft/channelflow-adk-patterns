@@ -1,9 +1,10 @@
-"""Typed domain events choreographing ChannelFlow's 7-agent workflow.
+"""Typed domain events choreographing ChannelFlow's 7-stage Python workflow.
 
-Production pattern:
+Phase 1 pattern (custom event choreography):
 - Events carry lightweight metadata & gs:// artifact URIs rather than raw binary blobs,
-  keeping agent handoffs lean and container memory bounded.
-- VisualsReady triggers parallel fan-out subscribers (RemotionAgent + PublisherAgent).
+  keeping stage handoffs lean and container memory bounded.
+- VisualsReady dispatches to multiple registered subscribers (PublisherAgent for
+  simulated readiness, followed by optional RemotionAgent for motion rendering).
 """
 
 from dataclasses import dataclass

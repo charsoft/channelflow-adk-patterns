@@ -1,7 +1,9 @@
 """Async EventBus with ContextVar pipeline root tracking and Firestore CAS locking.
 
-Production pattern:
-- Decouples multi-agent stages via typed domain events (supporting parallel fan-out).
+Phase 1 pattern (custom Python orchestration, not an ADK Runner):
+- Decouples multi-agent stages via typed domain events; subscriber handlers are
+  awaited sequentially in registration order (internal rendering batches use
+  asyncio.gather for concurrency).
 - Tracks the root pipeline invocation per asyncio task using ContextVar so nested
   downstream events inherit the same lock without deadlocking.
 - Claims a Firestore compare-and-set lock (claim_pipeline) at the root event so
